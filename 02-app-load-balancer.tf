@@ -45,7 +45,7 @@ resource "aws_lb" "recording_load_balancer" {
   ]
 
   idle_timeout = 900
-  // enable_deletion_protection = true
+  enable_deletion_protection = true
 
   tags = {
     Name        = "RecordingLoadBalancer-${var.infrastructure_purpose}"

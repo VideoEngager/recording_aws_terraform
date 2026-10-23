@@ -372,3 +372,15 @@ variable "aws_transcribe_listen_port" {
   type = number
   default = 7006
 }
+
+variable "log_retention_in_days" {
+  type        = number
+  default     = 365
+  description = "Retention period (days) for collected logs AWS CloudWatch."
+}
+
+variable "emergency_email" {
+  type = string
+  default = ""
+  description = "Email address to send emergency notifications to."
+}

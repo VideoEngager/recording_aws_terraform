@@ -1,7 +1,7 @@
 data "aws_ami" "play_worker_ami" {
   most_recent = true
   owners      = ["376474804475"]
-  count       = var.use_docker_workers ? 0 : 1
+  count       = (var.use_docker_workers || !var.use_play_service) ? 0 : 1
 
   filter {
     name = "name"
@@ -73,7 +73,7 @@ resource "aws_instance" "play_worker" {
   }
 
   vpc_security_group_ids = concat([
-    aws_security_group.play_worker_sg.id],
+    aws_security_group.play_worker_sg[0].id],
     aws_security_group.ssh_access_sg.*.id
   )
 

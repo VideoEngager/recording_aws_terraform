@@ -127,6 +127,7 @@ resource "aws_security_group" "processing_worker_sg" {
 
 
 resource "aws_security_group" "play_worker_sg" {
+  count       = var.use_play_service ? 1 : 0
   vpc_id      = aws_vpc.recording_vpc.id
   name        = "PLAY-WORK-SG-${var.tenant_id}-${var.infrastructure_purpose}"
   description = "Allow playback service port"
@@ -172,6 +173,7 @@ resource "aws_security_group" "kurento_worker_sg" {
 
   lifecycle {
     create_before_destroy = true
+    ignore_changes = [ingress]
   }
 
 
@@ -305,6 +307,7 @@ resource "aws_security_group" "lb_sg" {
 }
 
 resource "aws_security_group" "play_lb_sg" {
+  count       = var.use_play_service ? 1 : 0
   vpc_id      = aws_vpc.recording_vpc.id
   name        = "PlayELB-SG-${var.tenant_id}-${var.infrastructure_purpose}"
   description = "Allow access through ports 443 and 9001"

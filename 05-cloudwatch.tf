@@ -30,7 +30,7 @@ resource "aws_iam_role_policy_attachment" "ssm_access_aws_role" {
 
 resource "aws_cloudwatch_log_group" "kurento_log_group" {
   name              = "/kurento-${var.tenant_id}-${var.infrastructure_purpose}/"
-  retention_in_days = 30
+  retention_in_days = var.log_retention_in_days
 
 
   tags = {
@@ -55,7 +55,7 @@ resource "aws_cloudwatch_log_stream" "coturn_log_streams" {
 
 resource "aws_cloudwatch_log_group" "recsvc_log_group" {
   name              = "/recsvc-${var.tenant_id}-${var.infrastructure_purpose}/"
-  retention_in_days = 30
+  retention_in_days = var.log_retention_in_days
 
 
   tags = {
@@ -66,7 +66,7 @@ resource "aws_cloudwatch_log_group" "recsvc_log_group" {
 
 resource "aws_cloudwatch_log_group" "playsvc_log_group" {
   name              = "/playsvc-${var.tenant_id}-${var.infrastructure_purpose}/"
-  retention_in_days = 30
+  retention_in_days = var.log_retention_in_days
   tags = {
     Environment = var.infrastructure_purpose
     Application = "PlayWorkers-${var.tenant_id}-${var.infrastructure_purpose}"
@@ -155,4 +155,40 @@ resource "aws_sns_topic" "kurento_target_group_unhealthy" {
 
 resource "aws_sns_topic" "kurento_target_group_healthy" {
   name = "shared_rec_kurento_target_group_all_hosts_healthy"
+}
+
+
+################# EC2 CPU usage alarms ################
+
+locals {
+  cpu_alarm_target_instances = concat(aws_instance.kurento_worker, aws_instance.processing_worker, aws_instance.play_worker, aws_instance.turn_worker)
+}
+
+resource "aws_cloudwatch_metric_alarm" "cpu_usage" {
+  count               = length(local.cpu_alarm_target_instances)
+  alarm_name          = "CSI-${var.infrastructure_purpose}-${var.tenant_id}-Cpu-Usage-${local.cpu_alarm_target_instances[count.index].tags_all.Name}"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 2
+  metric_name         = "CPUUtilization"
+  namespace           = "AWS/EC2"
+  period              = 120
+  statistic           = "Average"
+  threshold           = 90
+  alarm_description   = "CPU usage over 90% of ${local.cpu_alarm_target_instances[count.index].tags_all.Name}"
+  alarm_actions       = [aws_sns_topic.emergency_email_notification.arn]
+  ok_actions          = [aws_sns_topic.emergency_email_notification.arn]
+  dimensions = {
+    InstanceId = split("/", local.cpu_alarm_target_instances[count.index].arn)[1]
+  }
+}
+
+resource "aws_sns_topic" "emergency_email_notification" {
+  name = "CSI-${var.infrastructure_purpose}-${var.tenant_id}-emergency-issue-topic"
+}
+
+resource "aws_sns_topic_subscription" "emergency_email_subscription" {
+  count     = length(var.emergency_email) > 0 ? 1 : 0
+  topic_arn = aws_sns_topic.emergency_email_notification.arn
+  protocol  = "email"
+  endpoint  = var.emergency_email
 }

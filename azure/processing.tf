@@ -50,6 +50,7 @@ resource "azurerm_linux_virtual_machine" "processing" {
   size                = var.processing_vm_size
   admin_username      = "ubuntu"
   zone                = local.location_supports_zones ? var.vm_availability_zones[count.index % length(var.vm_availability_zones)] : null
+  disk_controller_type = "SCSI" //SCSI works with B2 instances for newer types -> NVMe
 
   network_interface_ids = [
     azurerm_network_interface.processing_nic[count.index].id,

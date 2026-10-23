@@ -12,11 +12,11 @@ resource "aws_lb" "play_load_balancer" {
     aws_subnet.main-public-2.id
   ]
   security_groups = [
-    aws_security_group.play_lb_sg.id
+    aws_security_group.play_lb_sg[0].id
   ]
 
   idle_timeout = 900
-  // enable_deletion_protection = true
+  enable_deletion_protection = true
 
   tags = {
     Name        = "RecordingPlayLoadBalancer-${var.tenant_id}"
