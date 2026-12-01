@@ -314,3 +314,94 @@ variable "processing_image_resource_id" {
   description = "Shared Gallery Resource ID of the Processing image to use. If empty, the latest image with the specified version will be used."
 }
 
+# ---------------------------------------------------------------------------
+# Private Link (Application Gateway) - equivalent of the AWS VPC endpoint
+# service. Consumers (k8s apps) reach the recording services through a private
+# endpoint in their own VNet, in any subscription/tenant.
+# ---------------------------------------------------------------------------
+
+variable "use_private_link" {
+  type        = bool
+  default     = false
+  description = "If true, adds a private frontend IP with a Private Link configuration and plain HTTP private listeners on the Application Gateway."
+}
+
+variable "appgw_public_listeners_enabled" {
+  type        = bool
+  default     = true
+  description = "If false, removes the public listeners and NSG allow rules so the recording services are reachable only through Private Link. The public IP itself stays (required by Application Gateway v2 with Private Link) but exposes nothing."
+  validation {
+    condition     = var.appgw_public_listeners_enabled || var.use_private_link || var.use_vnet_peering
+    error_message = "appgw_public_listeners_enabled can be false only when use_private_link or use_vnet_peering is true (Application Gateway needs at least one listener)."
+  }
+}
+
+variable "private_link_ip_count" {
+  type        = number
+  default     = 1
+  description = "Number of Private Link IP configurations. Each IP supports ~64k concurrent connections through Private Link (max 8)."
+  validation {
+    condition     = var.private_link_ip_count >= 1 && var.private_link_ip_count <= 8
+    error_message = "private_link_ip_count must be between 1 and 8."
+  }
+}
+
+variable "private_link_approved_endpoint_ids" {
+  type        = list(string)
+  default     = []
+  description = "Resource IDs of consumer private endpoints whose pending connections to the Application Gateway are approved. Cross-tenant/cross-subscription connections are never auto approved."
+}
+
+# ---------------------------------------------------------------------------
+# VNet peering with the controlling k8s VNet - equivalent of the AWS VPC
+# peering (07-VPC-Peering.tf). k8s apps reach the recording services on the
+# Application Gateway private frontend and mount the NFS storage through it.
+# ---------------------------------------------------------------------------
+
+variable "vnet_cidr_block" {
+  type        = string
+  default     = "10.0.0.0/16"
+  description = "Recording VNet address space (equivalent of AWS vpc_cidr_block). Must not overlap the controlling k8s VNet or any other recording VNet peered with it."
+}
+
+variable "use_vnet_peering" {
+  type        = bool
+  default     = false
+  description = "If true, peers the recording VNet with the controlling k8s VNet and exposes the recording services on the Application Gateway private frontend (plain HTTP)."
+  validation {
+    condition     = !(var.use_vnet_peering && var.use_private_link)
+    error_message = "use_vnet_peering and use_private_link are mutually exclusive."
+  }
+}
+
+variable "controlling_vnet_id" {
+  type        = string
+  default     = ""
+  description = "Resource ID of the controlling k8s (AKS) VNet (equivalent of AWS csi_vpc_id + csi_account + region)."
+  validation {
+    condition     = !var.use_vnet_peering || length(var.controlling_vnet_id) > 0
+    error_message = "controlling_vnet_id is required when use_vnet_peering is true."
+  }
+}
+
+variable "controlling_vnet_cidr_block" {
+  type        = string
+  default     = ""
+  description = "Address space of the controlling k8s VNet (equivalent of AWS controlling_vpc_cidr_block), allowed to the recording service ports."
+  validation {
+    condition     = !var.use_vnet_peering || can(cidrhost(var.controlling_vnet_cidr_block, 0))
+    error_message = "controlling_vnet_cidr_block must be a valid CIDR when use_vnet_peering is true."
+  }
+}
+
+variable "controlling_tenant_id" {
+  type        = string
+  default     = null
+  description = "Microsoft Entra tenant of the controlling VNet when it differs from the recording tenant. Added to the provider auxiliary tenants (requires a service principal present in both tenants)."
+}
+
+variable "use_nfs_storage" {
+  type        = bool
+  default     = false
+  description = "If true, recordings are stored on a Premium Azure Files NFS 4.1 share (equivalent of AWS EFS) mounted by the VMs and, over VNet peering, by the k8s apps. Changing it on an existing deployment replaces the storage account (migrate the data first)."
+}

@@ -56,6 +56,39 @@ locals {
     })
   }
 
+  appgw_public_frontend_name  = "frontend-ip-config"
+  appgw_private_frontend_name = "private-frontend-ip-config"
+  appgw_pl_config_name        = "recording-pl"
+  # Top of the Application Gateway subnet, as recommended for static private frontends.
+  appgw_private_ip = cidrhost(azurerm_subnet.appgw_subnet.address_prefixes[0], 254)
+  # private frontend: reached through Private Link or over VNet peering
+  appgw_private_frontend_enabled = var.use_private_link || var.use_vnet_peering
+
+  # Public listeners keep their original names; private listeners are plain HTTP
+  # on the same frontend ports and are reached through Private Link or peering.
+  appgw_listeners = merge(
+    var.appgw_public_listeners_enabled ? {
+      for key, svc in local.appgw_services_map : "${key}-listener" => {
+        service  = key
+        rule     = "${key}-rule"
+        frontend = local.appgw_public_frontend_name
+        protocol = svc.protocol
+        pool     = svc.pool
+        priority = svc.priority
+      }
+    } : {},
+    local.appgw_private_frontend_enabled ? {
+      for key, svc in local.appgw_services_map : "${key}-private-listener" => {
+        service  = key
+        rule     = "${key}-private-rule"
+        frontend = local.appgw_private_frontend_name
+        protocol = "Http"
+        pool     = svc.pool
+        priority = svc.priority + 400
+      }
+    } : {},
+  )
+
   appgw_inbound_ports = distinct(concat(
     [var.kurento_listen_port, var.recording_service_listen_port],
     var.use_archiver_service ? [var.archiver_service_listen_port] : [],
@@ -91,8 +124,36 @@ resource "azurerm_application_gateway" "recording" {
   }
 
   frontend_ip_configuration {
-    name                 = "frontend-ip-config"
+    name                 = local.appgw_public_frontend_name
     public_ip_address_id = azurerm_public_ip.appgw_pip.id
+  }
+
+  dynamic "frontend_ip_configuration" {
+    for_each = local.appgw_private_frontend_enabled ? [1] : []
+    content {
+      name                            = local.appgw_private_frontend_name
+      subnet_id                       = azurerm_subnet.appgw_subnet.id
+      private_ip_address_allocation   = "Static"
+      private_ip_address              = local.appgw_private_ip
+      private_link_configuration_name = var.use_private_link ? local.appgw_pl_config_name : null
+    }
+  }
+
+  dynamic "private_link_configuration" {
+    for_each = var.use_private_link ? [1] : []
+    content {
+      name = local.appgw_pl_config_name
+
+      dynamic "ip_configuration" {
+        for_each = range(var.private_link_ip_count)
+        content {
+          name                          = "pl-ip-config-${ip_configuration.value + 1}"
+          subnet_id                     = azurerm_subnet.appgw_pl_subnet[0].id
+          private_ip_address_allocation = "Dynamic"
+          primary                       = ip_configuration.value == 0
+        }
+      }
+    }
   }
 
   backend_address_pool {
@@ -144,7 +205,7 @@ resource "azurerm_application_gateway" "recording" {
   }
 
   dynamic "ssl_certificate" {
-    for_each = var.use_ssl_for_app_gateway ? { (local.appgw_cert_name) = true } : {}
+    for_each = var.use_ssl_for_app_gateway && var.appgw_public_listeners_enabled ? { (local.appgw_cert_name) = true } : {}
     content {
       name     = ssl_certificate.key
       data     = filebase64("${path.module}/appgatewaycert.pfx")
@@ -153,24 +214,24 @@ resource "azurerm_application_gateway" "recording" {
   }
 
   dynamic "http_listener" {
-    for_each = local.appgw_services_map
+    for_each = local.appgw_listeners
     content {
-      name                           = "${http_listener.value.key}-listener"
-      frontend_ip_configuration_name = "frontend-ip-config"
-      frontend_port_name             = "${http_listener.value.key}-port"
+      name                           = http_listener.key
+      frontend_ip_configuration_name = http_listener.value.frontend
+      frontend_port_name             = "${http_listener.value.service}-port"
       protocol                       = http_listener.value.protocol
       ssl_certificate_name           = http_listener.value.protocol == "Https" ? local.appgw_cert_name : null
     }
   }
 
   dynamic "request_routing_rule" {
-    for_each = local.appgw_services_map
+    for_each = local.appgw_listeners
     content {
-      name                       = "${request_routing_rule.value.key}-rule"
+      name                       = request_routing_rule.value.rule
       rule_type                  = "Basic"
-      http_listener_name         = "${request_routing_rule.value.key}-listener"
+      http_listener_name         = request_routing_rule.key
       backend_address_pool_name  = request_routing_rule.value.pool
-      backend_http_settings_name = "${request_routing_rule.value.key}-settings"
+      backend_http_settings_name = "${request_routing_rule.value.service}-settings"
       priority                   = request_routing_rule.value.priority
     }
   }

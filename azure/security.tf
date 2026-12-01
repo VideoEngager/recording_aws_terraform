@@ -169,10 +169,10 @@ resource "azurerm_network_security_group" "appgw_nsg" {
   }
 
   dynamic "security_rule" {
-    for_each = { for idx, port in local.appgw_inbound_ports : tostring(port) => {
+    for_each = var.appgw_public_listeners_enabled && length(var.appgw_allowed_cidrs) > 0 ? { for idx, port in local.appgw_inbound_ports : tostring(port) => {
       port     = port
       priority = 200 + idx
-    } }
+    } } : {}
     content {
       name                       = "Allow-TCP-${security_rule.value.port}-Allowed"
       priority                   = security_rule.value.priority
@@ -182,6 +182,44 @@ resource "azurerm_network_security_group" "appgw_nsg" {
       source_port_range          = "*"
       destination_port_range     = tostring(security_rule.value.port)
       source_address_prefixes    = var.appgw_allowed_cidrs
+      destination_address_prefix = "*"
+    }
+  }
+
+  # Controlling k8s VNet over VNet peering (equivalent of AWS lb_sg controlling_vpc_cidr_block).
+  dynamic "security_rule" {
+    for_each = var.use_vnet_peering ? { for idx, port in local.appgw_inbound_ports : tostring(port) => {
+      port     = port
+      priority = 400 + idx
+    } } : {}
+    content {
+      name                       = "Allow-TCP-${security_rule.value.port}-Controlling"
+      priority                   = security_rule.value.priority
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = tostring(security_rule.value.port)
+      source_address_prefix      = var.controlling_vnet_cidr_block
+      destination_address_prefix = "*"
+    }
+  }
+
+  # Private Link traffic reaches the gateway SNATed from the appgw-pl subnet.
+  dynamic "security_rule" {
+    for_each = var.use_private_link ? { for idx, port in local.appgw_inbound_ports : tostring(port) => {
+      port     = port
+      priority = 300 + idx
+    } } : {}
+    content {
+      name                       = "Allow-TCP-${security_rule.value.port}-PrivateLink"
+      priority                   = security_rule.value.priority
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = "Tcp"
+      source_port_range          = "*"
+      destination_port_range     = tostring(security_rule.value.port)
+      source_address_prefix      = azurerm_subnet.appgw_pl_subnet[0].address_prefixes[0]
       destination_address_prefix = "*"
     }
   }

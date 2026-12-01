@@ -5,7 +5,7 @@ resource "azurerm_resource_group" "rg" {
 
 resource "azurerm_virtual_network" "vnet" {
   name                = "${var.resource_prefix}-vnet"
-  address_space       = ["10.0.0.0/16"]
+  address_space       = [var.vnet_cidr_block]
   location            = azurerm_resource_group.rg.location
   resource_group_name = azurerm_resource_group.rg.name
 }
@@ -14,7 +14,7 @@ resource "azurerm_subnet" "subnet" {
   name                 = "internal"
   resource_group_name  = azurerm_resource_group.rg.name
   virtual_network_name = azurerm_virtual_network.vnet.name
-  address_prefixes     = ["10.0.1.0/24"]
+  address_prefixes     = [cidrsubnet(var.vnet_cidr_block, 8, 1)]
 
   # Enable the Storage Service Endpoint to lock down storage account
   service_endpoints = ["Microsoft.Storage"]
@@ -24,7 +24,19 @@ resource "azurerm_subnet" "appgw_subnet" {
   name                 = "appgw"
   resource_group_name  = azurerm_resource_group.rg.name
   virtual_network_name = azurerm_virtual_network.vnet.name
-  address_prefixes     = ["10.0.2.0/24"]
+  address_prefixes     = [cidrsubnet(var.vnet_cidr_block, 8, 2)]
+}
+
+# Dedicated subnet for the Application Gateway Private Link IP configurations
+# (must not be the Application Gateway subnet).
+resource "azurerm_subnet" "appgw_pl_subnet" {
+  count                = var.use_private_link ? 1 : 0
+  name                 = "appgw-pl"
+  resource_group_name  = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.vnet.name
+  address_prefixes     = [cidrsubnet(one(azurerm_virtual_network.vnet.address_space), 8, 10)]
+
+  private_link_service_network_policies_enabled = false
 }
 
 # ---------------------------------------------------------------------------
@@ -78,3 +90,16 @@ resource "azurerm_subnet_nat_gateway_association" "processing_private" {
   nat_gateway_id = azurerm_nat_gateway.processing[count.index].id
 }
 
+# ---------------------------------------------------------------------------
+# VNet peering with the controlling k8s VNet (equivalent of AWS 07-VPC-Peering.tf).
+# The controlling side creates the reverse peering; Azure adds the routes.
+# ---------------------------------------------------------------------------
+resource "azurerm_virtual_network_peering" "controlling" {
+  count                        = var.use_vnet_peering ? 1 : 0
+  name                         = "${var.resource_prefix}-to-controlling"
+  resource_group_name          = azurerm_resource_group.rg.name
+  virtual_network_name         = azurerm_virtual_network.vnet.name
+  remote_virtual_network_id    = var.controlling_vnet_id
+  allow_virtual_network_access = true
+  allow_forwarded_traffic      = false
+}

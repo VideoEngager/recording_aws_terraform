@@ -80,6 +80,7 @@ resource "azurerm_linux_virtual_machine" "kurento" {
     storage_account_name = azurerm_storage_account.sa.name
     storage_account_key  = azurerm_storage_account.sa.primary_access_key
     file_share_name      = azurerm_storage_share.fs.name
+    storage_protocol     = var.use_nfs_storage ? "nfs" : "smb"
 
     coturn_listener_port     = var.coturn_listener_port
     coturn_alt_listener_port = var.coturn_alt_listener_port

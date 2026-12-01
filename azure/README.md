@@ -97,8 +97,60 @@ Key variables (see `variable.tf` for the full list and defaults):
 | `reporter_host` / `reporter_path` | RecAPI endpoint used by the processing service. |
 | `tenant_id` / `infrastructure_purpose` | Naming for Log Analytics custom tables (mirrors AWS CloudWatch log group naming). |
 | `log_retention_in_days` | Log Analytics retention period. |
+| `use_private_link` | Adds a private frontend IP, a Private Link configuration and plain HTTP private listeners on the Application Gateway (see [Private Link](#private-link-alternative-to-vnet-peering)). |
+| `appgw_public_listeners_enabled` | Set to `false` to remove the public listeners and NSG allow rules (private-only access). Requires `use_vnet_peering` or `use_private_link`. |
+| `vnet_cidr_block` | Recording VNet address space (default `10.0.0.0/16`). Must be unique per recording, like the AWS `vpc_cidr_block`. |
+| `use_vnet_peering` / `controlling_vnet_id` / `controlling_vnet_cidr_block` / `controlling_tenant_id` | VNet peering with the k8s VNet (see [VNet peering](#vnet-peering-private-access-from-k8s-apps-same-as-aws)). |
+| `use_nfs_storage` | Premium Azure Files NFS 4.1 share instead of the SMB share (EFS equivalent). Replaces the storage account when changed. |
+| `private_link_ip_count` | Number of Private Link IPs (1-8, ~64k concurrent connections each). |
+| `private_link_approved_endpoint_ids` | Consumer private endpoint resource IDs to approve. |
 
 Set overrides either via a `*.auto.tfvars` file in this directory or via `TF_VAR_<name>` environment variables (recommended for secrets like `app_gateway_cert_password`, `genesys_password`).
+
+## VNet peering (private access from k8s apps, same as AWS)
+
+Same scheme as the AWS VPC peering (`07-VPC-Peering.tf`) and EFS. One k8s application connects to many recording deployments in any region, subscription or tenant:
+
+| AWS | Azure |
+| --- | --- |
+| `aws_vpc_peering_connection` (requester) + manual accept + routes | `azurerm_virtual_network_peering` here + the reverse peering created by the k8s side (`recording_vnet_peerings` in k8infrastructure `terraform/azure`). Azure adds the routes |
+| `vpc_cidr_block` (unique) / `controlling_vpc_cidr_block` | `vnet_cidr_block` (unique) / `controlling_vnet_cidr_block` |
+| internal ALB, `lb_sg` from `controlling_vpc_cidr_block` | Application Gateway private frontend (plain HTTP, same ports), NSG rules `Allow-TCP-<port>-Controlling` |
+| EFS + mount targets `x.y.1.100` / `x.y.2.100`, nfs 4.1 | Premium Azure Files NFS 4.1 share (`use_nfs_storage`) + private endpoint with fixed IP `x.y.11.100` (`storage-pe` subnet) |
+| k8s mounts the EFS IP | k8s resolves `<account>.file.core.windows.net` to the private endpoint IP through its `privatelink.file.core.windows.net` zone and mounts `azfiles://<account>/<share>` |
+
+- The recording VMs mount the NFS share through the storage service endpoint, so no DNS zone is needed in this VNet.
+- `vnet_cidr_block` must not overlap the k8s VNet or any other recording VNet peered with it.
+- Peering needs `Microsoft.Network/virtualNetworks/peer/action` on the remote VNet for **both** sides. Grant the k8s deploy service principal that action (plus read) on this VNet, and get the same on the k8s VNet. Cross-tenant, use a service principal that exists in both tenants and set `controlling_tenant_id`; Azure CLI user login can't create cross-tenant peerings.
+- The app database stores `http://<appgw_private_frontend_ip>:<port>`.
+
+Flow:
+
+1. Get `controlling_vnet_id`, `controlling_vnet_cidr_block` (and `controlling_tenant_id`) from the k8s owner and agree on a unique `vnet_cidr_block`.
+2. Apply with `use_vnet_peering = true` and `use_nfs_storage = true`. Send the outputs `vnet_id`, `vnet_cidr_block`, `appgw_private_frontend_ip`, `appgw_service_ports`, `storage_account_name`, `file_share_name` and `storage_private_endpoint_ip`.
+3. The k8s owner adds the recording to `recording_vnet_peerings`. The peering becomes `Connected` and the share is mounted in the apps at `/rec/<name>`.
+
+A complete customer example is in [`examples/customer-vnet-peering.example.tfvars`](examples/customer-vnet-peering.example.tfvars).
+
+## Private Link (alternative to VNet peering)
+
+The Azure equivalent of the AWS VPC endpoint service (`08-PrivateLink.tf`), mutually exclusive with `use_vnet_peering`. The recordings storage is not shared in this mode. The k8s application connects through an **Application Gateway Private Link**: a private endpoint in the application's own VNet (any subscription or tenant, any region) reaches the private frontend of the Application Gateway. The connection is one-way (application -> recording), and VNet address ranges may overlap.
+
+- Private listeners are **plain HTTP** on the same ports as the public ones (kurento `8888`, processing `7002`, optional `7022`/`7005`/`7006`).
+- The Application Gateway public IP must stay (Private Link is not supported on private-only gateways). With `appgw_public_listeners_enabled = false` it has no listeners and no NSG allow rules.
+- The NSG allows the listener ports only from the `appgw-pl` subnet (`10.0.10.0/24`).
+- Private Link has an idle timeout of about 5 minutes. The public frontend already times out after 4 minutes, so clients that work today keep working.
+- Kurento media (UDP, Kurento public IPs) is not affected.
+
+Connection flow (the recording owner and the k8s owner may be different tenants):
+
+1. **Recording owner** applies this directory with `use_private_link = true` and sends the outputs `appgw_id`, `appgw_private_link_subresource_name` and `appgw_service_ports`.
+2. **k8s owner** adds the recording to `recording_private_links` in the k8infrastructure repo (`terraform/azure`). That creates a private endpoint in the AKS nodes subnet. The k8s owner then sends back the endpoint id (output `recording_private_endpoints.<name>.id`).
+3. **Recording owner** adds that ID to `private_link_approved_endpoint_ids` and applies again. Only listed IDs are approved (requires `bash` and the Azure CLI).
+4. **k8s owner** stores the urls from `recording_private_endpoints.<name>.urls` (`http://<private-endpoint-ip>:<port>`) in the application database.
+5. When migrating an existing deployment, switch it to private-only with `appgw_public_listeners_enabled = false` and `appgw_allowed_cidrs = []`.
+
+A complete customer example is in [`examples/customer-private-link.example.tfvars`](examples/customer-private-link.example.tfvars).
 
 ## Step-by-step, first-time deployment
 

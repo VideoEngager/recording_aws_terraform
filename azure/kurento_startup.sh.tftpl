@@ -3,7 +3,11 @@
 
 echo "Starting custom initialization..." > /var/log/startup-script.log
 apt-get update -y
+%{ if storage_protocol == "nfs" ~}
+apt-get install -y nfs-common
+%{ else ~}
 apt-get install -y cifs-utils
+%{ endif ~}
 
 sleep 30
 touch /etc/profile.d/load_env.sh
@@ -46,6 +50,12 @@ echo "maxPort=$TURN_SERVER_MAX_PORT" >> /etc/kurento/modules/kurento/BaseRtpEndp
 
 # Set up Azure File Share credentials securely
 mkdir -p "$MEDIA_DIR"
+%{ if storage_protocol == "nfs" ~}
+# NFS 4.1 share (EFS equivalent), access by network rules, no credentials
+echo "${storage_account_name}.file.core.windows.net:/${storage_account_name}/${file_share_name} $MEDIA_DIR nfs vers=4,minorversion=1,sec=sys,nofail,_netdev 0 0" >> /etc/fstab
+mount -a
+chmod 777 "$MEDIA_DIR"
+%{ else ~}
 mkdir -p /etc/smbcredentials
 
 cat <<EOF > /etc/smbcredentials/${storage_account_name}.cred
@@ -58,6 +68,7 @@ chmod 600 /etc/smbcredentials/${storage_account_name}.cred
 # Add to fstab and mount
 echo "//${storage_account_name}.file.core.windows.net/${file_share_name} $MEDIA_DIR cifs nofail,credentials=/etc/smbcredentials/${storage_account_name}.cred,dir_mode=0777,file_mode=0777,serverino,nosharesock,actimeo=30 0 0" >> /etc/fstab
 mount -a
+%{ endif ~}
 
 echo "Launching Media Server..."
 sudo systemctl stop kms
