@@ -1,3 +1,12 @@
+# Only the Kurento pool is auto-recovered. Processing (and archiver/verint/
+# transcribe) VMs are never restarted automatically - they only trigger the
+# email notification in alerts-email.tf.
+locals {
+  kurento_appgw_pool = "kurento"
+  # UnhealthyHostCount dimension value format: "<backend pool>~<backend http settings>"
+  kurento_appgw_backend_settings_pool = "${local.kurento_appgw_pool}~${local.appgw_services_map["kurento"].key}-settings"
+}
+
 # -----------------------------------------------------------------------------
 # 1. Automation Account & Managed Identity
 # -----------------------------------------------------------------------------
@@ -16,9 +25,10 @@ resource "azurerm_automation_account" "kurento_recovery" {
 # -----------------------------------------------------------------------------
 # 2. RBAC Permissions
 # -----------------------------------------------------------------------------
-# The runbook needs to restart VMs
+# The runbook may restart ONLY the Kurento VMs (scoped per VM, not the whole RG)
 resource "azurerm_role_assignment" "automation_vm_contributor" {
-  scope                = azurerm_resource_group.rg.id
+  count                = local.kurento_instance_count
+  scope                = azurerm_linux_virtual_machine.kurento[count.index].id
   role_definition_name = "Virtual Machine Contributor"
   principal_id         = azurerm_automation_account.kurento_recovery.identity[0].principal_id
 }
@@ -40,7 +50,7 @@ resource "azurerm_automation_runbook" "reboot_vm" {
   automation_account_name = azurerm_automation_account.kurento_recovery.name
   log_verbose             = true
   log_progress            = true
-  description             = "Finds unhealthy App GW backend targets and reboots the corresponding VMs."
+  description             = "Finds unhealthy targets in the Kurento App GW backend pool and reboots the corresponding Kurento VMs."
   runbook_type            = "PowerShell"
 
   content = <<-EOT
@@ -53,12 +63,23 @@ param (
     [object]$WebhookData
 )
 
+# Injected by Terraform: only this pool is inspected and only these VMs may be restarted.
+$kurentoPoolName = '${local.kurento_appgw_pool}'
+$kurentoVmNames  = @(${join(", ", [for vm in azurerm_linux_virtual_machine.kurento : "'${vm.name}'"])})
+
 if ($WebhookData) {
     Write-Output "Webhook payload received. Starting execution..."
-    
+
     # Parse the Webhook JSON
     $payload = ConvertFrom-Json -InputObject $WebhookData.RequestBody
-    
+
+    # The action group is also called when the alert resolves - nothing to do then.
+    $monitorCondition = $payload.data.essentials.monitorCondition
+    if ($monitorCondition -ne "Fired") {
+        Write-Output "Alert monitorCondition is '$monitorCondition' (not 'Fired'). Nothing to do."
+        exit
+    }
+
     # Extract the Resource ID using the Common Alert Schema
     $resourceId = $payload.data.essentials.alertTargetIDs[0]
 
@@ -93,12 +114,20 @@ if ($WebhookData) {
         
         $unhealthyIps = @()
         foreach ($pool in $health.BackendAddressPools) {
-            foreach ($server in $pool.BackendHttpSettingsCollection[0].Servers) {
-                if ($server.Health -eq "Unhealthy") {
-                    $unhealthyIps += $server.Address
+            $poolName = ($pool.BackendAddressPool.Id -split "/")[-1]
+            if ($poolName -ne $kurentoPoolName) {
+                Write-Output "Skipping backend pool '$poolName' (auto-restart is enabled only for '$kurentoPoolName')."
+                continue
+            }
+            foreach ($settings in $pool.BackendHttpSettingsCollection) {
+                foreach ($server in $settings.Servers) {
+                    if ($server.Health -eq "Unhealthy") {
+                        $unhealthyIps += $server.Address
+                    }
                 }
             }
         }
+        $unhealthyIps = @($unhealthyIps | Select-Object -Unique)
 
         if ($unhealthyIps.Count -eq 0) {
             Write-Output "No unhealthy backend servers detected at this exact moment. Exiting."
@@ -118,10 +147,14 @@ if ($WebhookData) {
                 $vmIdParts = $vmId -split "/"
                 $vmRg = $vmIdParts[4]
                 $vmName = $vmIdParts[8]
-                
+
+                if ($kurentoVmNames -notcontains $vmName) {
+                    Write-Output "IP $ip belongs to VM $vmName, which is not a Kurento VM. Skipping restart."
+                    continue
+                }
+
                 Write-Output "Matched IP $ip to VM: $vmName (RG: $vmRg). Issuing restart command..."
-                
-                # Removed the invalid -Force parameter here
+
                 Restart-AzVM -ResourceGroupName $vmRg -Name $vmName -NoWait
                 
                 Write-Output "Restart command sent for VM $vmName."
@@ -184,6 +217,13 @@ resource "azurerm_monitor_metric_alert" "kurento_health_alert" {
     aggregation      = "Average"
     operator         = "GreaterThan"
     threshold        = 0
+
+    # Only the Kurento pool - otherwise unhealthy processing hosts trigger the runbook too
+    dimension {
+      name     = "BackendSettingsPool"
+      operator = "Include"
+      values   = [local.kurento_appgw_backend_settings_pool]
+    }
   }
 
   action {

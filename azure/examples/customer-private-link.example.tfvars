@@ -33,6 +33,7 @@ resource_prefix        = "recording-<customer>" # keep short: "<prefix>-appgw" +
 tenant_id              = "<customer>"           # label for logs/tables, NOT the Azure tenant GUID
 infrastructure_purpose = "prod"
 log_retention_in_days  = 30
+emergency_email        = "<ops@customer.example>" # App GW backend unhealthy/recovered alerts; "" disables
 
 # --- Compute -------------------------------------------------------------------
 vm_availability_zones = ["1", "2"] # [] or one zone for regions without zones

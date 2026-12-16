@@ -97,6 +97,7 @@ Key variables (see `variable.tf` for the full list and defaults):
 | `reporter_host` / `reporter_path` | RecAPI endpoint used by the processing service. |
 | `tenant_id` / `infrastructure_purpose` | Naming for Log Analytics custom tables (mirrors AWS CloudWatch log group naming). |
 | `log_retention_in_days` | Log Analytics retention period. |
+| `emergency_email` | Email for Application Gateway backend health alerts (unhealthy → "Fired", recovered → "Resolved"). Empty (default) disables them. |
 | `use_private_link` | Adds a private frontend IP, a Private Link configuration and plain HTTP private listeners on the Application Gateway (see [Private Link](#private-link-alternative-to-vnet-peering)). |
 | `appgw_public_listeners_enabled` | Set to `false` to remove the public listeners and NSG allow rules (private-only access). Requires `use_vnet_peering` or `use_private_link`. |
 | `vnet_cidr_block` | Recording VNet address space (default `10.0.0.0/16`). Must be unique per recording, like the AWS `vpc_cidr_block`. |
@@ -218,3 +219,8 @@ When you need to update an existing deployment:
 ## Monitoring
 
 Logs from the Kurento (kurento media server, coturn) and Processing (recsvc, archiver, verint connector, transcribe) services, plus VM syslog, are collected by the **Azure Monitor Agent** and shipped to a **Log Analytics Workspace** via Data Collection Rules — this is the Azure equivalent of the AWS CloudWatch Logs/Agent setup. Query the custom tables (`kurento_<tenant>_<purpose>_CL` and `recsvc_<tenant>_<purpose>_CL`) from the Log Analytics workspace using KQL.
+
+### Health alerts and Kurento auto-recovery
+
+- **Kurento auto-restart** (`monitor-and-recover-unhealthy-instance.tf`): a metric alert on `UnhealthyHostCount`, filtered to the `kurento~kurento-settings` backend, runs an Automation runbook that restarts the unhealthy **Kurento** VMs. The runbook only inspects the `kurento` backend pool, only restarts VMs from the Kurento VM list, and its managed identity has `Virtual Machine Contributor` on the Kurento VMs only — processing VMs are never restarted automatically.
+- **Email notifications** (`alerts-email.tf`, when `emergency_email` is set): a metric alert on `UnhealthyHostCount` split per `BackendSettingsPool` (kurento, processing, archiver, verint, transcribe) emails a "Fired" notification when a backend gets an unhealthy host and a "Resolved" notification when it is healthy again. The metric is per backend pool, so the email names the backend, not the individual VM.

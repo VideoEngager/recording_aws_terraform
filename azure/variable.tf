@@ -405,3 +405,9 @@ variable "use_nfs_storage" {
   default     = false
   description = "If true, recordings are stored on a Premium Azure Files NFS 4.1 share (equivalent of AWS EFS) mounted by the VMs and, over VNet peering, by the k8s apps. Changing it on an existing deployment replaces the storage account (migrate the data first)."
 }
+
+variable "emergency_email" {
+  type        = string
+  default     = ""
+  description = "Email address to send emergency notifications to (App Gateway backend healthy <-> unhealthy transitions). Empty disables the notifications."
+}
