@@ -1,0 +1,81 @@
+#!/bin/bash
+# Temporary *.webm cleanup VM. Created from the processing image by the
+# Remove-OldWebmRecordings runbook (fileshare-cleanup.tf), which deletes the VM
+# again once it has powered off. The result line written to the serial console
+# ("WEBM-CLEANUP-RESULT: ...") is read back by the runbook.
+set -uo pipefail
+
+MOUNT_DIR=/mnt/webm-cleanup
+RETENTION_DAYS=${retention_days}
+LOG=/var/log/webm-cleanup.log
+DELETED_LIST=/var/log/webm-cleanup-deleted.txt
+
+report() {
+    local line="WEBM-CLEANUP-RESULT: $*"
+    echo "$line" | tee -a "$LOG"
+    for dev in /dev/ttyS0 /dev/console; do
+        echo "$line" > "$dev" 2>/dev/null || true
+    done
+    logger -t webm-cleanup "$line" 2>/dev/null || true
+}
+
+finish() {
+    umount "$MOUNT_DIR" 2>/dev/null || umount -l "$MOUNT_DIR" 2>/dev/null || true
+    sync
+    systemctl poweroff --no-block 2>/dev/null || poweroff
+    exit 0
+}
+
+fail() {
+    report "FAILED $*"
+    finish
+}
+
+echo "webm cleanup started $(date -u +%FT%TZ)" >> "$LOG"
+
+# The processing image enables the recording services - they must not run here.
+systemctl stop recsvc.service archivesvc.service verintconnsvc.service awstranscr.service 2>/dev/null || true
+
+mkdir -p "$MOUNT_DIR"
+
+%{ if storage_protocol == "nfs" ~}
+if ! command -v mount.nfs4 >/dev/null 2>&1; then
+    { apt-get update -y && apt-get install -y nfs-common; } >> "$LOG" 2>&1 || fail "could not install nfs-common"
+fi
+
+for attempt in 1 2 3 4 5; do
+    mount -t nfs -o vers=4,minorversion=1,sec=sys \
+        "${storage_account_name}.file.core.windows.net:/${storage_account_name}/${file_share_name}" \
+        "$MOUNT_DIR" >> "$LOG" 2>&1 && break
+    sleep 15
+done
+%{ else ~}
+if ! command -v mount.cifs >/dev/null 2>&1; then
+    { apt-get update -y && apt-get install -y cifs-utils; } >> "$LOG" 2>&1 || fail "could not install cifs-utils"
+fi
+
+CRED=/etc/smbcredentials/webm-cleanup.cred
+mkdir -p /etc/smbcredentials
+( umask 077; printf 'username=%s\npassword=%s\n' '${storage_account_name}' '${storage_account_key}' > "$CRED" )
+
+for attempt in 1 2 3 4 5; do
+    mount -t cifs "//${storage_account_name}.file.core.windows.net/${file_share_name}" "$MOUNT_DIR" \
+        -o "credentials=$CRED,dir_mode=0777,file_mode=0777,serverino,nosharesock,actimeo=30" >> "$LOG" 2>&1 && break
+    sleep 15
+done
+rm -f "$CRED"
+%{ endif ~}
+
+mountpoint -q "$MOUNT_DIR" || fail "the recordings share could not be mounted (see $LOG)"
+
+find "$MOUNT_DIR" -type f -name '*.webm' -mmin +$((RETENTION_DAYS * 1440)) -print -delete > "$DELETED_LIST" 2>> "$LOG"
+rc=$?
+deleted=$(wc -l < "$DELETED_LIST")
+usage=$(df -P "$MOUNT_DIR" | awk 'NR==2 {print $5}')
+
+if [ "$rc" -ne 0 ]; then
+    fail "find exited with code $rc (deleted=$deleted share_used=$usage)"
+fi
+
+report "OK deleted=$deleted retention_days=$RETENTION_DAYS share_used=$usage"
+finish

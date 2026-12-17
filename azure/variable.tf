@@ -34,9 +34,9 @@ variable "image_tag_version" {
 }
 
 variable "vm_availability_zones" {
-  type    = list(string)
+  type        = list(string)
   description = "List of availability zones to deploy VMs into.if empty or contains only one zone, VMs will be deployed without zone support."
-  default = ["1", "2"]
+  default     = ["1", "2"]
 }
 
 variable "min_port" {
@@ -260,6 +260,17 @@ variable "log_retention_in_days" {
   description = "Retention period (days) for collected logs in the Log Analytics workspace. Mirrors the AWS CloudWatch retention_in_days = 30."
 }
 
+variable "log_table_plan" {
+  type        = string
+  default     = "Auxiliary"
+  description = "Log Analytics table plan for the custom kurento/recsvc log tables: Auxiliary (Data Lake, cheapest), Basic or Analytics. Changing it recreates the tables (existing log data is lost)."
+
+  validation {
+    condition     = contains(["Auxiliary", "Basic", "Analytics"], var.log_table_plan)
+    error_message = "log_table_plan must be one of: Auxiliary, Basic, Analytics."
+  }
+}
+
 variable "kurento_service_log_file_path" {
   type        = string
   default     = "/var/log/kurento-media-server/*.log"
@@ -410,4 +421,43 @@ variable "emergency_email" {
   type        = string
   default     = ""
   description = "Email address to send emergency notifications to (App Gateway backend healthy <-> unhealthy transitions). Empty disables the notifications."
+}
+
+variable "webm_retention_days" {
+  type        = number
+  default     = 7
+  description = "Delete *.webm files older than this many days from the recordings file share (daily temporary VM, see fileshare-cleanup.tf). 0 disables the cleanup."
+
+  validation {
+    condition     = var.webm_retention_days >= 0 && floor(var.webm_retention_days) == var.webm_retention_days
+    error_message = "webm_retention_days must be a whole number >= 0 (0 disables the cleanup)."
+  }
+}
+
+variable "webm_cleanup_hour_utc" {
+  type        = number
+  default     = 3
+  description = "Hour of the day (UTC, 0-23) when the daily *.webm cleanup runs."
+
+  validation {
+    condition     = var.webm_cleanup_hour_utc >= 0 && var.webm_cleanup_hour_utc <= 23 && floor(var.webm_cleanup_hour_utc) == var.webm_cleanup_hour_utc
+    error_message = "webm_cleanup_hour_utc must be a whole number between 0 and 23."
+  }
+}
+
+variable "webm_cleanup_vm_size" {
+  type        = string
+  default     = ""
+  description = "VM size of the temporary *.webm cleanup VM. Empty uses processing_vm_size."
+}
+
+variable "webm_cleanup_timeout_minutes" {
+  type        = number
+  default     = 120
+  description = "How long the cleanup runbook waits for the temporary VM to finish before it deletes the VM and fails the job. Must stay below the 3 hour Azure Automation fair-share limit."
+
+  validation {
+    condition     = var.webm_cleanup_timeout_minutes >= 10 && var.webm_cleanup_timeout_minutes <= 170
+    error_message = "webm_cleanup_timeout_minutes must be between 10 and 170."
+  }
 }

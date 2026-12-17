@@ -97,6 +97,7 @@ Key variables (see `variable.tf` for the full list and defaults):
 | `reporter_host` / `reporter_path` | RecAPI endpoint used by the processing service. |
 | `tenant_id` / `infrastructure_purpose` | Naming for Log Analytics custom tables (mirrors AWS CloudWatch log group naming). |
 | `log_retention_in_days` | Log Analytics retention period. |
+| `log_table_plan` | Plan for the custom log tables: `Auxiliary` (default, Data Lake tier, cheapest), `Basic` or `Analytics`. Changing it recreates the tables. |
 | `emergency_email` | Email for Application Gateway backend health alerts (unhealthy → "Fired", recovered → "Resolved"). Empty (default) disables them. |
 | `use_private_link` | Adds a private frontend IP, a Private Link configuration and plain HTTP private listeners on the Application Gateway (see [Private Link](#private-link-alternative-to-vnet-peering)). |
 | `appgw_public_listeners_enabled` | Set to `false` to remove the public listeners and NSG allow rules (private-only access). Requires `use_vnet_peering` or `use_private_link`. |
@@ -105,6 +106,10 @@ Key variables (see `variable.tf` for the full list and defaults):
 | `use_nfs_storage` | Premium Azure Files NFS 4.1 share instead of the SMB share (EFS equivalent). Replaces the storage account when changed. |
 | `private_link_ip_count` | Number of Private Link IPs (1-8, ~64k concurrent connections each). |
 | `private_link_approved_endpoint_ids` | Consumer private endpoint resource IDs to approve. |
+| `webm_retention_days` | Delete `*.webm` files older than this many days from the recordings share (default `7`, `0` disables). See [Recording retention](#recording-retention-webm-cleanup). |
+| `webm_cleanup_hour_utc` | Hour of day (UTC) when the daily cleanup runs (default `3`). |
+| `webm_cleanup_vm_size` | Size of the temporary cleanup VM (default: `processing_vm_size`). |
+| `webm_cleanup_timeout_minutes` | Max minutes the runbook waits for the cleanup VM before deleting it and failing the job (default `120`, 10-170). |
 
 Set overrides either via a `*.auto.tfvars` file in this directory or via `TF_VAR_<name>` environment variables (recommended for secrets like `app_gateway_cert_password`, `genesys_password`).
 
@@ -215,6 +220,21 @@ When you need to update an existing deployment:
    ```
 
    Adjust the index (`[0]`, `[1]`, ...) and resource (`kurento` / `processing`) based on `local.kurento_instance_count` / `local.processing_instance_count` (in regions with availability zones, `<role>_node_count * 2`; otherwise `<role>_node_count` instances).
+
+## Recording retention (`*.webm` cleanup)
+
+Azure Files has no lifecycle-management policy, so `fileshare-cleanup.tf` adds an **Azure Automation account** (`aa-fileshare-cleanup`) with a **PowerShell 7.2 runbook** (`Remove-OldWebmRecordings`) that runs once a day at `webm_cleanup_hour_utc`:
+
+1. It creates a **temporary VM** (`<resource_prefix>-webm-cleanup`) from the processing image, in the processing subnet. The VM has **no public IP**, an NSG with no inbound allow rules, and is **not** in any Application Gateway backend pool.
+2. The VM's customData (`webm_cleanup_startup.sh.tftpl`) stops the recording services from the image, mounts the recordings share exactly like the processing VMs (SMB or NFS), runs `find <share> -type f -name '*.webm' -mmin +<webm_retention_days * 1440> -delete`, writes `WEBM-CLEANUP-RESULT: OK deleted=<n> ...` (or `FAILED <reason>`) to the serial console and powers off.
+3. The runbook waits until the VM is stopped (max `webm_cleanup_timeout_minutes`), reads the result line from the boot-diagnostics serial log into the job output, and **always deletes the VM** (its NIC and OS disk are created with `deleteOption = Delete`). A VM left over from an interrupted run is deleted at the start of the next run.
+
+- **No storage firewall change, no AzCopy:** the VM uses the same subnets as the processing VMs, which are already allowed by the storage firewall. Only `*.webm` files are deleted.
+- **Secrets:** the storage key is only in the VM customData, which is kept in the encrypted Automation variable `WebmCleanupCustomData` (not in the runbook text).
+- **Permissions** of the Automation managed identity: `Virtual Machine Contributor` on the resource group (the runbook only creates and deletes the VM with that name and tag `role=webm-cleanup`) and `Reader` on the processing image version. The identity running Terraform must be allowed to create that role assignment on the image gallery.
+- **Failures:** job logs go to the Log Analytics workspace. When `emergency_email` is set, a failed or suspended job (timeout, mount failure, `find` error, VM not deleted) sends an email.
+- **Manual run:** `az automation runbook start -g <resource_prefix>-rg --automation-account-name aa-fileshare-cleanup --name Remove-OldWebmRecordings`.
+- Set `webm_retention_days = 0` to remove the cleanup.
 
 ## Monitoring
 

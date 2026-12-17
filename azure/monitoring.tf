@@ -21,6 +21,20 @@ locals {
 
   kurento_stream = "Custom-${local.kurento_table_name}"
   recsvc_stream  = "Custom-${local.recsvc_table_name}"
+
+  # Auxiliary/Basic tables have a fixed 30-day interactive retention; only the
+  # total (long-term) retention is configurable. Analytics tables take both.
+  log_table_retention = var.log_table_plan == "Analytics" ? {
+    retentionInDays      = var.log_retention_in_days
+    totalRetentionInDays = var.log_retention_in_days
+    } : {
+    totalRetentionInDays = max(var.log_retention_in_days, 30)
+  }
+}
+
+# Tracks the table plan so a plan change recreates the custom tables.
+resource "terraform_data" "log_table_plan" {
+  input = var.log_table_plan
 }
 
 # ---------------------------------------------------------------------------
@@ -61,13 +75,13 @@ resource "azurerm_monitor_data_collection_endpoint" "dce" {
 # ---------------------------------------------------------------------------
 
 resource "azapi_resource" "kurento_table" {
-  type      = "Microsoft.OperationalInsights/workspaces/tables@2022-10-01"
+  type      = "Microsoft.OperationalInsights/workspaces/tables@2025-02-01"
   name      = local.kurento_table_name
   parent_id = azurerm_log_analytics_workspace.law.id
 
   body = {
-    properties = {
-      retentionInDays = var.log_retention_in_days
+    properties = merge(local.log_table_retention, {
+      plan = var.log_table_plan
       schema = {
         name = local.kurento_table_name
         columns = [
@@ -77,18 +91,23 @@ resource "azapi_resource" "kurento_table" {
           { name = "FilePath", type = "string" },
         ]
       }
-    }
+    })
+  }
+
+  # The table plan cannot be switched to/from Auxiliary in place.
+  lifecycle {
+    replace_triggered_by = [terraform_data.log_table_plan]
   }
 }
 
 resource "azapi_resource" "recsvc_table" {
-  type      = "Microsoft.OperationalInsights/workspaces/tables@2022-10-01"
+  type      = "Microsoft.OperationalInsights/workspaces/tables@2025-02-01"
   name      = local.recsvc_table_name
   parent_id = azurerm_log_analytics_workspace.law.id
 
   body = {
-    properties = {
-      retentionInDays = var.log_retention_in_days
+    properties = merge(local.log_table_retention, {
+      plan = var.log_table_plan
       schema = {
         name = local.recsvc_table_name
         columns = [
@@ -98,7 +117,12 @@ resource "azapi_resource" "recsvc_table" {
           { name = "FilePath", type = "string" },
         ]
       }
-    }
+    })
+  }
+
+  # The table plan cannot be switched to/from Auxiliary in place.
+  lifecycle {
+    replace_triggered_by = [terraform_data.log_table_plan]
   }
 }
 
